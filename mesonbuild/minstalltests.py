@@ -451,12 +451,14 @@ def _copy_file(src: str, dst: str, copied: T.Set[str], quiet: bool) -> None:
 
 
 def _copy_sibling_python_files(src_file: str, dst_file: str, copied: T.Set[str], quiet: bool) -> None:
-    """When copying a Python source file, also copy sibling ``.py`` files.
+    """When copying a Python source file, also copy what it can import from
+    its own directory: sibling ``.py`` files and sibling Python packages.
 
     Python scripts frequently ``import`` modules from the same directory.
     These sibling files are implicit dependencies that Meson does not track,
     so we copy every ``.py`` file that lives next to *src_file* into the
-    same destination directory as *dst_file*.
+    same destination directory as *dst_file*, and every sub-directory that
+    is a package (has an ``__init__.py``) along with its own modules.
     """
     if not src_file.endswith('.py'):
         return
@@ -465,13 +467,32 @@ def _copy_sibling_python_files(src_file: str, dst_file: str, copied: T.Set[str],
     if not src_dir or not os.path.isdir(src_dir):
         return
     for entry in os.listdir(src_dir):
+        sib_src = os.path.join(src_dir, entry)
+        sib_dst = os.path.join(dst_dir, entry)
         if entry.endswith('.py'):
-            sib_src = os.path.join(src_dir, entry)
-            if sib_src == src_file:
-                continue  # Already copied by the caller
-            sib_dst = os.path.join(dst_dir, entry)
-            if os.path.isfile(sib_src):
+            if sib_src != src_file and os.path.isfile(sib_src):
                 _copy_file(sib_src, sib_dst, copied, quiet)
+        elif os.path.isfile(os.path.join(sib_src, '__init__.py')):
+            _copy_python_package(sib_src, sib_dst, copied, quiet)
+
+
+def _copy_python_package(src_dir: str, dst_dir: str, copied: T.Set[str], quiet: bool,
+                         active: T.Tuple[str, ...] = ()) -> None:
+    """Copy the ``.py`` files of the package in *src_dir*, and of its sub-packages.
+
+    *active* holds the resolved paths of the packages being copied above this
+    one, so that a symlink back to one of them is not followed forever.
+    """
+    real_dir = os.path.realpath(src_dir)
+    if real_dir in active:
+        return
+    active = active + (real_dir,)
+    for entry in os.listdir(src_dir):
+        src = os.path.join(src_dir, entry)
+        if entry.endswith('.py') and os.path.isfile(src):
+            _copy_file(src, os.path.join(dst_dir, entry), copied, quiet)
+        elif os.path.isfile(os.path.join(src, '__init__.py')):
+            _copy_python_package(src, os.path.join(dst_dir, entry), copied, quiet, active)
 
 
 def _copy_directory_contents(src_dir: str, dst_dir: str, copied: T.Set[str], quiet: bool,
