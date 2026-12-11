@@ -220,6 +220,36 @@ class InternalInstallTestsTests(BasePlatformTests):
                         'data.txt', 'notpkg'):
                 self.assertFalse(os.path.exists(os.path.join(dst_dir, *rel.split('/'))), rel)
 
+    def test_copy_sibling_python_packages_symlink_cycle(self):
+        """Test _copy_sibling_python_files does not follow a symlink back into its own package."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            src_dir = os.path.join(tmpdir, 'src')
+            dst_dir = os.path.join(tmpdir, 'dst')
+            os.makedirs(os.path.join(src_dir, 'pkg'))
+            os.makedirs(dst_dir)
+
+            for rel in ('test_main.py', 'pkg/__init__.py', 'pkg/mod.py'):
+                with open(os.path.join(src_dir, *rel.split('/')), 'w') as f:
+                    f.write('')
+            try:
+                # A package that links back to itself, and a second name for it
+                os.symlink('.', os.path.join(src_dir, 'pkg', 'back'), target_is_directory=True)
+                os.symlink('pkg', os.path.join(src_dir, 'alias'), target_is_directory=True)
+            except (OSError, NotImplementedError):
+                raise SkipTest('symlinks are not available')
+
+            src_file = os.path.join(src_dir, 'test_main.py')
+            dst_file = os.path.join(dst_dir, 'test_main.py')
+            copied: T.Set[str] = set()
+            _copy_sibling_python_files(src_file, dst_file, copied, quiet=True)
+
+            # The link back is not followed, so nothing is copied through it
+            self.assertTrue(os.path.isfile(os.path.join(dst_dir, 'pkg', 'mod.py')))
+            self.assertFalse(os.path.exists(os.path.join(dst_dir, 'pkg', 'back')))
+            # A second name for the package is not a cycle, so it is still copied
+            self.assertTrue(os.path.isfile(os.path.join(dst_dir, 'alias', 'mod.py')))
+            self.assertFalse(os.path.exists(os.path.join(dst_dir, 'alias', 'back')))
+
     def test_copy_sibling_python_files_non_python(self):
         """Test _copy_sibling_python_files is a no-op for non-.py files."""
         with tempfile.TemporaryDirectory() as tmpdir:
