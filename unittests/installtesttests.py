@@ -180,6 +180,46 @@ class InternalInstallTestsTests(BasePlatformTests):
             # Non-.py files should not be copied
             self.assertFalse(os.path.isfile(os.path.join(dst_dir, 'data.txt')))
 
+    def test_copy_sibling_python_packages(self):
+        """Test _copy_sibling_python_files copies sibling Python packages."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            src_dir = os.path.join(tmpdir, 'src')
+            dst_dir = os.path.join(tmpdir, 'dst')
+            os.makedirs(src_dir)
+            os.makedirs(dst_dir)
+
+            for rel in ('test_main.py',
+                        # A package with a module and a nested sub-package
+                        'pkg/__init__.py',
+                        'pkg/mod.py',
+                        'pkg/sub/__init__.py',
+                        'pkg/sub/leaf.py',
+                        # Bytecode caches, non-.py files and a directory
+                        # that is not a package should NOT be copied
+                        '__pycache__/test_main.cpython-313.pyc',
+                        'pkg/__pycache__/mod.cpython-313.pyc',
+                        'pkg/data.txt',
+                        'data.txt',
+                        'notpkg/helper.py'):
+                path = os.path.join(src_dir, *rel.split('/'))
+                os.makedirs(os.path.dirname(path), exist_ok=True)
+                with open(path, 'w') as f:
+                    f.write('')
+
+            src_file = os.path.join(src_dir, 'test_main.py')
+            dst_file = os.path.join(dst_dir, 'test_main.py')
+            copied: T.Set[str] = set()
+            _copy_sibling_python_files(src_file, dst_file, copied, quiet=True)
+
+            # The package, its modules and its sub-package should be copied
+            for rel in ('pkg/__init__.py', 'pkg/mod.py',
+                        'pkg/sub/__init__.py', 'pkg/sub/leaf.py'):
+                self.assertTrue(os.path.isfile(os.path.join(dst_dir, *rel.split('/'))), rel)
+            # Nothing else should be copied
+            for rel in ('__pycache__', 'pkg/__pycache__', 'pkg/data.txt',
+                        'data.txt', 'notpkg'):
+                self.assertFalse(os.path.exists(os.path.join(dst_dir, *rel.split('/'))), rel)
+
     def test_copy_sibling_python_files_non_python(self):
         """Test _copy_sibling_python_files is a no-op for non-.py files."""
         with tempfile.TemporaryDirectory() as tmpdir:
