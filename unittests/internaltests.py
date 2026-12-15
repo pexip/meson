@@ -1821,6 +1821,122 @@ class InternalTests(unittest.TestCase):
         self.assertEqual([f.name for f in th.collected_failures], ['b'])
         self.assertEqual(set(th.previous_failure), {'b'})
 
+    @unittest.skipIf(is_windows(), 'POSIX SIGQUIT handling only')
+    def test_kill_timeout_waits_for_sigquit_handler_and_drains_output(self) -> None:
+        import asyncio
+        import signal
+        import sys
+        from mesonbuild.mtest import ConsoleUser, TestResult, TestSubprocess
+
+        # Mimic a test fault handler that needs more than 0.5 s (e.g. under
+        # Valgrind) to print a stack trace before re-raising SIGQUIT.
+        script = (
+            'import os, resource, signal, sys, time\n'
+            'resource.setrlimit(resource.RLIMIT_CORE, (0, 0))\n'
+            'def on_quit(signum, frame):\n'
+            '    sys.stderr.write("Catching signal 3 (Quit)\\n")\n'
+            '    sys.stderr.flush()\n'
+            '    time.sleep(0.8)\n'
+            '    sys.stderr.write("frame_1 (test.c:10)\\nframe_2 (main.c:42)\\n")\n'
+            '    sys.stderr.flush()\n'
+            '    signal.signal(signal.SIGQUIT, signal.SIG_DFL)\n'
+            '    os.kill(os.getpid(), signal.SIGQUIT)\n'
+            'signal.signal(signal.SIGQUIT, on_quit)\n'
+            'sys.stdout.write("ready\\n")\n'
+            'sys.stdout.flush()\n'
+            'time.sleep(60)\n'
+        )
+
+        async def run() -> mock.Mock:
+            proc = await asyncio.create_subprocess_exec(
+                sys.executable, '-c', script,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+                start_new_session=True,
+            )
+            assert proc.stdout is not None
+            self.assertEqual(await proc.stdout.readline(), b'ready\n')
+            sub = TestSubprocess(proc, asyncio.subprocess.PIPE, asyncio.subprocess.PIPE)
+            test = mock.Mock()
+            test.timeout = 0.2
+            test.stdo = ''
+            test.stde = ''
+            test.additional_error = ''
+            sub.communicate(test, ConsoleUser.LOGGER)
+            await sub.wait(test)
+            return test
+
+        test = asyncio.run(run())
+        self.assertIs(test.res, TestResult.TIMEOUT)
+        self.assertEqual(test.returncode, -signal.SIGQUIT)
+        self.assertIn('Catching signal 3 (Quit)', test.stde)
+        self.assertIn('frame_1 (test.c:10)', test.stde)
+        self.assertIn('frame_2 (main.c:42)', test.stde)
+
+    @unittest.skipIf(is_windows(), 'POSIX SIGQUIT handling only')
+    def test_kill_timeout_escalates_to_sigkill_after_grace_period(self) -> None:
+        import asyncio
+        import signal
+        import sys
+        from mesonbuild.mtest import ConsoleUser, TestResult, TestSubprocess
+
+        script = (
+            'import signal, sys, time\n'
+            'signal.signal(signal.SIGQUIT, signal.SIG_IGN)\n'
+            'sys.stdout.write("ready\\n")\n'
+            'sys.stdout.flush()\n'
+            'time.sleep(60)\n'
+        )
+
+        async def run() -> mock.Mock:
+            proc = await asyncio.create_subprocess_exec(
+                sys.executable, '-c', script,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+                start_new_session=True,
+            )
+            assert proc.stdout is not None
+            self.assertEqual(await proc.stdout.readline(), b'ready\n')
+            sub = TestSubprocess(proc, asyncio.subprocess.PIPE, asyncio.subprocess.PIPE)
+            test = mock.Mock()
+            test.timeout = 0.2
+            test.stdo = ''
+            test.stde = ''
+            test.additional_error = ''
+            sub.communicate(test, ConsoleUser.LOGGER)
+            await sub.wait(test)
+            return test
+
+        with mock.patch.object(TestSubprocess, 'TIMEOUT_KILL_GRACE_PERIOD', 0.2):
+            test = asyncio.run(run())
+        self.assertIs(test.res, TestResult.TIMEOUT)
+        self.assertEqual(test.returncode, -signal.SIGKILL)
+
+    @unittest.skipIf(is_windows(), 'POSIX signal handling only')
+    def test_kill_interrupt_uses_short_sigterm_grace_period(self) -> None:
+        import asyncio
+        import signal
+        from mesonbuild.mtest import TestResult, TestSubprocess
+
+        proc = mock.Mock()
+        proc.pid = 12345
+        proc.returncode = -signal.SIGTERM
+        proc.wait = mock.AsyncMock(return_value=-signal.SIGTERM)
+        sub = TestSubprocess(proc, None, None)
+
+        wait_timeouts: T.List[T.Optional[float]] = []
+
+        async def fake_wait_for(coro: T.Any, timeout: T.Optional[float] = None) -> T.Any:
+            wait_timeouts.append(timeout)
+            return await coro
+
+        with mock.patch('os.killpg') as killpg, \
+             mock.patch('asyncio.wait_for', side_effect=fake_wait_for):
+            asyncio.run(sub._kill(TestResult.INTERRUPT))
+
+        killpg.assert_called_once_with(12345, signal.SIGTERM)
+        self.assertEqual(wait_timeouts, [TestSubprocess.INTERRUPT_KILL_GRACE_PERIOD])
+
     def test_major_versions_differ(self) -> None:
         # Return True when going to next major release, when going to dev cycle,
         # when going to rc cycle or when going out of rc cycle.
