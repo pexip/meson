@@ -1343,6 +1343,13 @@ async def complete_all(futures: T.Iterable[asyncio.Future],
 
 
 class TestSubprocess:
+    # Give a timed-out test enough time after SIGQUIT to unwind/symbolise stack
+    # traces and write a core dump (e.g. large static binaries under Valgrind),
+    # while keeping Ctrl-C (SIGTERM) responsive.
+    TIMEOUT_KILL_GRACE_PERIOD = 30.0
+    INTERRUPT_KILL_GRACE_PERIOD = 0.5
+    PIPE_DRAIN_GRACE_PERIOD = 2.0
+
     def __init__(self, p: asyncio.subprocess.Process,
                  stdout: T.Optional[int], stderr: T.Optional[int],
                  postwait_fn: T.Callable[[], None] = None):
@@ -1397,12 +1404,14 @@ class TestSubprocess:
             else:
                 # Send a termination signal to the process group that setsid()
                 # created - giving it a chance to perform any cleanup.
-                os.killpg(p.pid, signal.SIGQUIT if result is TestResult.TIMEOUT else signal.SIGTERM)
+                is_timeout = result is TestResult.TIMEOUT
+                os.killpg(p.pid, signal.SIGQUIT if is_timeout else signal.SIGTERM)
 
                 # Make sure the termination signal actually kills the process
                 # group, otherwise retry with a SIGKILL.
+                grace = self.TIMEOUT_KILL_GRACE_PERIOD if is_timeout else self.INTERRUPT_KILL_GRACE_PERIOD
                 with suppress(asyncio.TimeoutError):
-                    await asyncio.wait_for(p.wait(), timeout=0.5)
+                    await asyncio.wait_for(p.wait(), timeout=grace)
                 if p.returncode is not None:
                     return None
 
@@ -1429,10 +1438,19 @@ class TestSubprocess:
             await p.wait()
             return None
         finally:
-            if self.stdo_task:
-                self.stdo_task.cancel()
-            if self.stde_task:
-                self.stde_task.cancel()
+            # Drain buffered output (such as a SIGQUIT stack trace) before
+            # cancelling the reader tasks.
+            io_tasks = [t for t in (self.stdo_task, self.stde_task) if t and not t.done()]
+            try:
+                if io_tasks and p.returncode is not None:
+                    with suppress(asyncio.TimeoutError):
+                        await complete_all(io_tasks, timeout=self.PIPE_DRAIN_GRACE_PERIOD)
+            finally:
+                pending = [t for t in io_tasks if not t.done()]
+                for t in pending:
+                    t.cancel()
+                if pending:
+                    await complete_all(pending)
 
     async def wait(self, test: 'TestRun') -> None:
         p = self._process
