@@ -774,16 +774,18 @@ class CLikeCompiler(Compiler):
         if extra_args is None:
             extra_args = []
 
-        # Short-circuit if the check is already provided by the cross-info file
+        # Short-circuit if the check is already provided by the host machine
+        # file: the cross file, or the native file in a native build.  A link
+        # test cannot see the deployment target, so on Apple an SDK newer than
+        # the target finds functions the oldest supported OS does not have.
         varname = 'has function ' + funcname
         varname = varname.replace(' ', '_')
         varname = varname.lower()
-        if self.is_cross:
-            val = self.environment.properties.host.get(varname, None)
-            if val is not None:
-                if isinstance(val, bool):
-                    return val, False
-                raise mesonlib.EnvironmentException(f'Cross variable {varname} is not a boolean.')
+        val = self.environment.properties[self.for_machine].get(varname, None)
+        if val is not None:
+            if isinstance(val, bool):
+                return val, False
+            raise mesonlib.EnvironmentException(f'Machine file variable {varname} is not a boolean.')
 
         # TODO: we really need a protocol for this,
         #

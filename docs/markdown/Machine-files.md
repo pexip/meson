@@ -251,6 +251,11 @@ section.
 - `java_home` is an absolute path pointing to the root of a Java installation.
 - `bindgen_clang_arguments` an array of extra arguments to pass to clang when
   calling bindgen
+- `has_function_<name>` is a boolean that `compiler.has_function('<name>')`
+  returns without running its check. Upstream Meson reads it only from cross
+  files; this fork reads it from the native file of a native build too, for
+  when the SDK offers a function that the oldest supported OS version lacks
+  (for example `pipe2` in the macOS 27 SDK).
 
 ### CMake variables
 

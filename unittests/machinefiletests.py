@@ -422,6 +422,25 @@ class NativeFileTests(BasePlatformTests):
                   extra_args=['--native-file', os.path.join(testcase, 'nativefile'),
                               '-Ddef_libdir=liblib', '-Dlibdir=liblib'])
 
+    def test_native_file_has_function_override(self):
+        """A native build reads has_function_* from the native file.
+
+        Apple SDKs newer than the deployment target let a link test find
+        functions the oldest supported OS lacks, so they must be overridable
+        without cross-compiling.
+        """
+        with tempfile.TemporaryDirectory() as d:
+            with open(os.path.join(d, 'meson.build'), 'w', encoding='utf-8') as f:
+                f.write(textwrap.dedent('''\
+                    project('has function override', 'c')
+                    cc = meson.get_compiler('c')
+                    assert(not cc.has_function('printf', prefix: '#include <stdio.h>'),
+                           'native file override ignored')
+                    assert(cc.has_function('fprintf', prefix: '#include <stdio.h>'), 'unrelated function affected')
+                    '''))
+            config = self.helper_create_native_file({'properties': {'has_function_printf': False}})
+            self.init(d, extra_args=['--native-file', config])
+
     def test_compile_sys_path(self):
         """Compiling with a native file stored in a system path works.
 
