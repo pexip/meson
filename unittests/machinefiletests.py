@@ -436,7 +436,7 @@ class NativeFileTests(BasePlatformTests):
                     cc = meson.get_compiler('c')
                     assert(not cc.has_function('printf', prefix: '#include <stdio.h>'),
                            'native file override ignored')
-                    assert(cc.has_function('fprintf'), 'unrelated function affected')
+                    assert(cc.has_function('fprintf', prefix: '#include <stdio.h>'), 'unrelated function affected')
                     '''))
             config = self.helper_create_native_file({'properties': {'has_function_printf': False}})
             self.init(d, extra_args=['--native-file', config])
